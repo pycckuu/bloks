@@ -348,6 +348,19 @@ function toolTitle(update: any): string {
   return typeof update?.kind === "string" ? update.kind : "tool";
 }
 
+/** Pi sends a Bash command as its title and file paths as arguments or locations. */
+function piToolDetail(name: string, update: any): string | undefined {
+  const input = update.rawInput;
+  if (name === "bash") {
+    return [input?.command, input?.cmd, update.title].find((value) =>
+      typeof value === "string" && value.trim() && !/^(bash|execute)$/i.test(value.trim()));
+  }
+  if (name !== "read" && name !== "edit" && name !== "write") return undefined;
+  const path = [input?.path, input?.file_path, update.locations?.[0]?.path].find((value) =>
+    typeof value === "string" && value.trim());
+  return path ? name + ": " + path : undefined;
+}
+
 /**
  * What a call asked for, as a signature (server/repeats.ts), when the
  * agent sends its arguments with the call. Some agents send an empty
@@ -1549,13 +1562,24 @@ export function acpDriver(spec: AcpSpec): ProviderDriver<AcpConfig> {
           });
         }
 
+        const piTools = new Map<string, { name: string; status?: string }>();
+        const showPiToolDetail = (itemId: string, call: { name: string; status?: string }, update: any) => {
+          if (typeof update.status === "string") call.status = update.status;
+          // Pending updates can contain partial arguments. A fragment of
+          // a secret may not match the redactor that knows its full value.
+          if (call.status !== "in_progress" && call.status !== "completed" && call.status !== "failed") return;
+          const command = piToolDetail(call.name, update);
+          if (command) emit({ ...base(threadId, turnId), type: "item.updated", itemType: "tool", itemId, command });
+        };
+
         const handleToolCall = (update: any) => {
           state.tools++;
           const hasId = update.toolCallId !== undefined && update.toolCallId !== null && String(update.toolCallId).length > 0;
           const itemId = hasId ? String(update.toolCallId) : newId();
           const alreadyDone = update.status === "completed" || update.status === "failed";
+          const title = spec.kind === "pi" && update.kind === "execute" ? "bash" : toolTitle(update);
           if (spec.stallWatch && hasId && !alreadyDone && !openCalls.has(itemId)) {
-            openCalls.set(itemId, { name: toolTitle(update), input: permissionInput(update), since: Date.now() });
+            openCalls.set(itemId, { name: title, input: permissionInput(update), since: Date.now() });
           }
           const paths = writesOf(update);
           const signature = acpSignature(update);
@@ -1564,18 +1588,26 @@ export function acpDriver(spec: AcpSpec): ProviderDriver<AcpConfig> {
             type: "item.started",
             itemType: "tool",
             itemId,
-            title: toolTitle(update),
+            title,
             ...(paths.length ? { paths } : {}),
             // a command writes what it writes, and says nothing of it
             ...(update.kind === "execute" ? { mayWrite: true } : {}),
             ...(signature ? { signature } : {}),
           });
+          if (spec.kind !== "pi") return;
+          const call = { name: title };
+          if (hasId) piTools.set(itemId, call);
+          if (alreadyDone && hasId) handleToolUpdate(update);
+          else showPiToolDetail(itemId, call, update);
         };
 
         const handleToolUpdate = (update: any) => {
+          const itemId = String(update.toolCallId ?? "");
+          const call = piTools.get(itemId);
+          if (call) showPiToolDetail(itemId, call, update);
           const status = update.status;
           if (status !== "completed" && status !== "failed") return;
-          const itemId = String(update.toolCallId ?? "");
+          piTools.delete(itemId);
           openCalls.delete(itemId);
           emit({
             ...base(threadId, turnId),

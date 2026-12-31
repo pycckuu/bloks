@@ -54,7 +54,7 @@ export class EventBus {
 
   publish(event: RuntimeEvent) {
     event = this.scrub(event);
-    if (event.type === "item.started" && event.itemType === "tool" && event.command !== undefined) {
+    if ((event.type === "item.started" || event.type === "item.updated") && event.itemType === "tool" && event.command !== undefined) {
       const { command, ...rest } = event;
       const safe = toolCommand(command, this.redact);
       event = { ...rest, ...(safe ? { command: safe } : {}) };
