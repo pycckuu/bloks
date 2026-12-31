@@ -5353,7 +5353,12 @@ function previewOf(frame: unknown): WakePreview | null {
 // disk and what any client shows are both derived from it, which is why a
 // transcript can be rebuilt after the fact and why no client is ever asked
 // to reconstruct state it missed.
-const toolMessageByItem = new Map<string, string>(); // itemId -> messageId
+const toolMessageByItem = new Map<string, { roomId: string; messageId: string }>();
+
+function toolMessageKey(event: RuntimeEvent): string {
+  // Providers can reuse a tool call ID in another conversation or turn.
+  return JSON.stringify([event.providerInstanceId ?? event.provider, event.threadId, event.turnId, event.itemId]);
+}
 /** Each running turn's calls, counted by what they asked for, so a turn
  * making the same call again and again is said on the turn (repeats.ts). */
 const repeats = new RepeatWatch();
@@ -5823,20 +5828,37 @@ async function onRuntimeEvent(event: RuntimeEvent) {
         }
       } else if (event.itemType === "tool" && event.itemId) {
         artifactTurns.callEnded(event.threadId, event.itemId);
-        const messageId = toolMessageByItem.get(event.itemId);
-        if (messageId) {
-          const tool = store.messagesFor(roomId).find((m) => m.id === messageId)?.tool;
-          const patched = store.patchMessage(roomId, messageId, {
+        const key = toolMessageKey(event);
+        const row = toolMessageByItem.get(key);
+        if (row) {
+          const tool = store.messagesFor(row.roomId).find((m) => m.id === row.messageId)?.tool;
+          const patched = store.patchMessage(row.roomId, row.messageId, {
             tool: { ...tool, name: tool?.name ?? "tool", ok: event.ok },
           }, { soon: true });
-          if (patched) broadcast({ kind: "message.patch", threadId: roomId, message: patched });
-          toolMessageByItem.delete(event.itemId);
+          if (patched) broadcast({ kind: "message.patch", threadId: row.roomId, message: patched });
+          toolMessageByItem.delete(key);
         }
         cutOff.tool(event.threadId, null);
         // the bot just finished acting, refresh its screen preview now
         pokeScreenPoller(bot.id);
       }
       break;
+    case "item.updated": {
+      if (event.itemType !== "tool" || !event.itemId || !event.command) break;
+      const row = toolMessageByItem.get(toolMessageKey(event));
+      if (!row) break;
+      const tool = store.messagesFor(row.roomId).find((m) => m.id === row.messageId)?.tool;
+      if (!tool || tool.command === event.command) break;
+      const patched = store.patchMessage(row.roomId, row.messageId, {
+        tool: { ...tool, command: event.command },
+      }, { soon: true });
+      if (patched) broadcast({ kind: "message.patch", threadId: row.roomId, message: patched });
+      if (event.provider === "pi" && tool.name === "bash") {
+        cutOff.tool(event.threadId, event.command.slice(0, 100));
+        if (bot.browser === true) watchBrowserTool(bot.id, event.command);
+      }
+      break;
+    }
     case "item.started":
       if (event.itemType === "tool") {
         // what the change card can be sure is this turn's own, and whether
@@ -5856,7 +5878,7 @@ async function onRuntimeEvent(event: RuntimeEvent) {
           tool: { name: event.title ?? "tool", ...(event.command ? { command: event.command } : {}) },
           ...(mark ? { repeated: mark.count } : {}),
         }, true);
-        if (event.itemId) toolMessageByItem.set(event.itemId, message.id);
+        if (event.itemId) toolMessageByItem.set(toolMessageKey(event), { roomId, messageId: message.id });
         if (mark) {
           repeats.chipAt(event.threadId, { threadId: roomId, messageId: message.id }, mark.count);
           if (mark.moveFrom) {
@@ -5879,9 +5901,7 @@ async function onRuntimeEvent(event: RuntimeEvent) {
         // turn's start: a turn that never touches it should not end with
         // a picture of whatever page an earlier one left open. Cheap to
         // photograph locally, so it refreshes faster than a cloud box.
-        if (bot.browser === true && /browser/i.test(legacyToolTitle(event))) {
-          startScreenPoller(bot.id, async () => ({ ...(await captureFrame(await browserPortOf(bot.id))), source: "browser" }), 1500);
-        }
+        if (bot.browser === true) watchBrowserTool(bot.id, legacyToolTitle(event));
       }
       break;
     case "request.opened": {
@@ -6731,7 +6751,7 @@ async function onRuntimeEvent(event: RuntimeEvent) {
       // a call the turn never heard back from will not report now
       for (const settled of store.settleOpenTools(roomId, inRoom ? bot.id : undefined)) {
         broadcast({ kind: "message.patch", threadId: roomId, message: settled });
-        for (const [item, id] of toolMessageByItem) if (id === settled.id) toolMessageByItem.delete(item);
+        for (const [key, row] of toolMessageByItem) if (row.messageId === settled.id) toolMessageByItem.delete(key);
       }
       // An engine that fails a turn normally says why with a runtime.error.
       // Some only put the reason on the turn's end (a Codex turn the
@@ -6967,6 +6987,11 @@ const boxFrame = async (botId: string): Promise<Frame> => {
   const { png, format } = await box.screenshotBox(cfg, botId);
   return { png, mime: format === "jpeg" ? "image/jpeg" : "image/png" };
 };
+
+function watchBrowserTool(botId: string, title: string) {
+  if (!/browser/i.test(title)) return;
+  startScreenPoller(botId, async () => ({ ...(await captureFrame(await browserPortOf(botId))), source: "browser" }), 1500);
+}
 
 function startScreenPoller(botId: string, grab: (botId: string) => Promise<Frame> = boxFrame, everyMs = 4000) {
   if (screenPollers.has(botId)) return;

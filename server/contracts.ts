@@ -137,7 +137,12 @@ export type RuntimeEvent = RuntimeEventBase &
          * A hash rather than the arguments, which can carry a key. */
         signature?: string;
       }
-    | { type: "item.updated"; itemType: "tool" | "reasoning"; tokens?: number | null }
+    | {
+        type: "item.updated"; itemType: "tool"; tokens?: number | null;
+        /** Display only. The bus redacts and bounds this before publication. */
+        command?: string;
+      }
+    | { type: "item.updated"; itemType: "reasoning"; tokens?: number | null }
     | { type: "item.completed"; itemType: "tool"; ok: boolean }
     | {
         type: "item.completed"; itemType: "assistant_text"; text: string;
