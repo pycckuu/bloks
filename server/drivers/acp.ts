@@ -1562,13 +1562,19 @@ export function acpDriver(spec: AcpSpec): ProviderDriver<AcpConfig> {
           });
         }
 
-        const piTools = new Map<string, { name: string; status?: string }>();
-        const showPiToolDetail = (itemId: string, call: { name: string; status?: string }, update: any) => {
+        type PiToolDisplay = { name: string; status?: string; fileDetail?: string };
+        const piTools = new Map<string, PiToolDisplay>();
+        const showPiToolDetail = (itemId: string, call: PiToolDisplay, update: any) => {
           if (typeof update.status === "string") call.status = update.status;
-          // Pending updates can contain partial arguments. A fragment of
-          // a secret may not match the redactor that knows its full value.
+          if (call.status === "pending") {
+            // Pi sends locations once it has the complete file arguments.
+            // A pending title or raw input can still be a secret fragment.
+            call.fileDetail = piToolDetail(call.name, { locations: update.locations }) ?? call.fileDetail;
+            return;
+          }
           if (call.status !== "in_progress" && call.status !== "completed" && call.status !== "failed") return;
-          const command = piToolDetail(call.name, update);
+          const command = piToolDetail(call.name, update) ?? call.fileDetail;
+          call.fileDetail = undefined;
           if (command) emit({ ...base(threadId, turnId), type: "item.updated", itemType: "tool", itemId, command });
         };
 

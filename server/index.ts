@@ -5853,6 +5853,10 @@ async function onRuntimeEvent(event: RuntimeEvent) {
         tool: { ...tool, command: event.command },
       }, { soon: true });
       if (patched) broadcast({ kind: "message.patch", threadId: row.roomId, message: patched });
+      if (event.provider === "pi" && tool.name === "bash") {
+        cutOff.tool(event.threadId, event.command.slice(0, 100));
+        if (bot.browser === true) watchBrowserTool(bot.id, event.command);
+      }
       break;
     }
     case "item.started":
@@ -5897,9 +5901,7 @@ async function onRuntimeEvent(event: RuntimeEvent) {
         // turn's start: a turn that never touches it should not end with
         // a picture of whatever page an earlier one left open. Cheap to
         // photograph locally, so it refreshes faster than a cloud box.
-        if (bot.browser === true && /browser/i.test(legacyToolTitle(event))) {
-          startScreenPoller(bot.id, async () => ({ ...(await captureFrame(await browserPortOf(bot.id))), source: "browser" }), 1500);
-        }
+        if (bot.browser === true) watchBrowserTool(bot.id, legacyToolTitle(event));
       }
       break;
     case "request.opened": {
@@ -6985,6 +6987,11 @@ const boxFrame = async (botId: string): Promise<Frame> => {
   const { png, format } = await box.screenshotBox(cfg, botId);
   return { png, mime: format === "jpeg" ? "image/jpeg" : "image/png" };
 };
+
+function watchBrowserTool(botId: string, title: string) {
+  if (!/browser/i.test(title)) return;
+  startScreenPoller(botId, async () => ({ ...(await captureFrame(await browserPortOf(botId))), source: "browser" }), 1500);
+}
 
 function startScreenPoller(botId: string, grab: (botId: string) => Promise<Frame> = boxFrame, everyMs = 4000) {
   if (screenPollers.has(botId)) return;

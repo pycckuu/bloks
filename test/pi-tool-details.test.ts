@@ -29,7 +29,8 @@ const fixture = [
   '  update("tool_call", "first", { kind: "execute", title: "printf stored_fixture_credential", status: "in_progress" });',
   '  await gate("details");',
   '  update("tool_call_update", "bash", { status: "in_progress", title: "API_KEY=fixture_key printf ready" });',
-  '  update("tool_call_update", "read", { status: "in_progress", rawInput: { path: " " }, locations: [{ path: "src/fixture.ts" }] });',
+  '  update("tool_call_update", "read", { status: "pending", rawInput: { path: " " }, locations: [{ path: "src/fixture.ts" }] });',
+  '  update("tool_call_update", "read", { status: "in_progress" });',
   '  await gate("finish");',
   '  update("tool_call_update", "edit", { status: "failed", rawInput: { path: "example.txt", newText: "fixture_private_body" } });',
   '  update("tool_call_update", "bash", { status: "completed", rawOutput: "fixture_private_output" });',
@@ -110,6 +111,8 @@ test("Pi updates the original tool rows with redacted commands and paths", async
     return event.kind === "message.patch" && event.message.id === initial[0].id &&
       event.message.tool.command === "API_KEY=[redacted] printf ready";
   })), "the live stream must patch the initial message");
+  const inFlight = JSON.parse(readFileSync(join(data, "turns-in-flight.json"), "utf8"));
+  assert.equal(inFlight.find((entry: any) => entry.laneId === bot.threadId)?.tool, "API_KEY=[redacted] printf ready");
 
   writeFileSync(join(home, "finish"), "");
   const settled = await waitFor<any[]>(async () => {
